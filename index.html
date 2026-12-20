@@ -20,7 +20,17 @@ h1{font-size:15px;font-weight:800;letter-spacing:.065em;line-height:1.25;margin:
 #pill.active{border-color:#35B86B;color:#51d78b}#pill.warn{border-color:#d89849;color:#ffcf91}
 .progress{display:grid;grid-template-columns:1fr auto;gap:5px 10px;align-items:center;margin-top:10px}
 .plabel{font-size:12px;font-weight:700;letter-spacing:.06em;color:#aebfd0;text-transform:uppercase}
-.pct{font-size:22px;font-weight:800;text-align:right;line-height:1.08;font-variant-numeric:tabular-nums;color:#edf2fa}
+.pct{font-size:22px;font-weight:800;text-align:right;line-height:1.08;font-variant-numeric:tabular-nums;color:var(--green)}
+.pct.zero,.mini-pct.zero{color:var(--red)}
+.pctpair{display:flex;align-items:baseline;justify-content:flex-end;gap:12px;white-space:nowrap}
+.mini-pct{font-size:14px;font-weight:800;color:var(--green);font-variant-numeric:tabular-nums}
+.mini-pct b{font-size:10px;color:var(--muted);margin-right:3px;letter-spacing:.04em}
+#p2SoloPct{display:none}
+#p2.solo #p2SoloPct{display:block}
+.priority-filter{display:flex;gap:3px;padding:3px;border-radius:10px;background:#131a22;border:1px solid #526575;box-shadow:0 2px 8px #0004}
+.priority-filter button{border-radius:7px;min-height:38px;padding:6px 11px;font-size:12px;background:#26323e}
+.priority-filter button[aria-pressed=true]{background:#1c57b3;color:white}
+@media(max-width:360px){.pctpair{gap:7px}.mini-pct{font-size:12px}.priority-filter button{padding:6px 8px}}
 .bar{grid-column:1/-1;height:9px;background:var(--track);border-radius:99px;display:flex;overflow:hidden}
 .seg{height:100%;width:0;flex:none;transition:width .15s linear}
 .seg.one{background:var(--green)}.seg.two{background:var(--blue)}.seg.three{background:var(--purple)}
@@ -42,8 +52,8 @@ button:focus-visible{outline:2px solid #92c1ff;outline-offset:2px}
 </style></head><body>
 <header aria-label="Route progress">
  <div class="headerline"><h1>RED · SNIC TRACKER</h1><span id="pill" role="status">GPS OFF</span></div>
- <div id="p1" class="progress"><span class="plabel" id="label1">Priority 1</span><span class="pct" id="pct1">0%</span><div class="bar" role="progressbar" id="bar1" aria-label="Priority 1 first pass" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="seg three" id="fill1three"></div><div class="seg two" id="fill1two"></div><div class="seg one" id="fill1one"></div></div></div>
- <div id="p2" class="progress"><span class="plabel">Priority 2</span><span class="pct" id="pct2">0%</span><div class="bar" role="progressbar" id="bar2" aria-label="Priority 2 first pass" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="seg three" id="fill2three"></div><div class="seg two" id="fill2two"></div><div class="seg one" id="fill2one"></div></div></div>
+ <div id="p1" class="progress"><span class="plabel" id="label1">Priority 1</span><span class="pctpair"><span class="mini-pct zero" id="p2Compact"><b>P2</b><span id="pct2">0%</span></span><span class="pct zero" id="pct1">0%</span></span><div class="bar" role="progressbar" id="bar1" aria-label="Priority 1 first pass" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="seg three" id="fill1three"></div><div class="seg two" id="fill1two"></div><div class="seg one" id="fill1one"></div></div></div>
+ <div id="p2" class="progress"><span class="plabel">Priority 2</span><span class="pct zero" id="p2SoloPct">0%</span><div class="bar" role="progressbar" id="bar2" aria-label="Priority 2 first pass" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="seg three" id="fill2three"></div><div class="seg two" id="fill2two"></div><div class="seg one" id="fill2one"></div></div></div>
 </header>
 <main id="map" aria-label="Red snow route map"></main>
 <footer aria-label="Map controls">
@@ -118,6 +128,21 @@ function createEngine(routes, onChange, counts = {}) {
       }
     }
   }
+  // Identify cells close to a crossing road or a meaningful bend. All
+  // edges are <=16 m, so endpoint-to-segment distances also detect crossings.
+  // Limit the more forgiving first-pass rule to this small junction area.
+  function pointEdgeDistance(p,e){
+    const t=Math.max(0,Math.min(e.len,(p[0]-e.a[0])*e.ux+(p[1]-e.a[1])*e.uy));
+    return Math.hypot(p[0]-e.a[0]-t*e.ux,p[1]-e.a[1]-t*e.uy);
+  }
+  for(const c of cells){
+    c.junction=c.edges.some(e=>{
+      const mid=lerp(e.a,e.b,.5),bucket=grid.get(Math.floor(mid[0]/tile)+','+Math.floor(mid[1]/tile))||[];
+      return bucket.some(other=>other!==e&&Math.abs(e.ux*other.ux+e.uy*other.uy)<.85&&
+        Math.min(pointEdgeDistance(e.a,other),pointEdgeDistance(e.b,other),
+          pointEdgeDistance(other.a,e),pointEdgeDistance(other.b,e))<=10);
+    });
+  }
   let previous=null, odometer=0, lastRoute=null;
   const passes=c=>Math.max(0,Math.min(3,Number(counts[c.id])||0));
   function merge(ranges,a,b){
@@ -132,29 +157,37 @@ function createEngine(routes, onChange, counts = {}) {
   }
   function pick(p,ux,uy,tol){
     const bucket=grid.get(Math.floor(p[0]/tile)+','+Math.floor(p[1]/tile))||[];
-    let best=null,second=null;
+    let best=null;
+    const nearby=new Map();
     for(const e of bucket){
-      const dot=ux*e.ux+uy*e.uy, alignment=Math.abs(dot);if(alignment<.65)continue;
+      const dot=ux*e.ux+uy*e.uy,alignment=Math.abs(dot);
       const along=(p[0]-e.a[0])*e.ux+(p[1]-e.a[1])*e.uy;
-      // Don't assign progress to the extension of a line beyond its endpoint.
-      if(along< -0.8||along>e.len+0.8)continue;
-      const t=Math.max(0,Math.min(e.len,along)), d=Math.hypot(p[0]-e.a[0]-t*e.ux,p[1]-e.a[1]-t*e.uy);
-      if(d>tol)continue;
+      const junction=e.c.junction&&passes(e.c)===0;
+      const normal=alignment>=.65&&along>=-.8&&along<=e.len+.8;
+      // At corners, tolerate a diagonal GPS trace and a slightly clipped
+      // endpoint on the first pass. Keep normal matching for repeat passes.
+      if(!normal&&!(junction&&alignment>=.20&&along>=-3&&along<=e.len+3))continue;
+      const t=Math.max(0,Math.min(e.len,along)),d=Math.hypot(p[0]-e.a[0]-t*e.ux,p[1]-e.a[1]-t*e.uy);
+      if(d>tol||(!normal&&d>10))continue;
       const route=e.c.id.split(':')[0];
       const score=d+7*(1-alignment)-(lastRoute===route?1.5:0);
       const hit={e,t,d,dot,score,route};
-      if(!best||score<best.score){second=best;best=hit}else if(!second||score<second.score)second=hit;
+      // Never discard an otherwise good match just because another road
+      // has a nearly identical score.
+      if(!best||score<best.score)best=hit;
+      // A small amount of adjacent-road first-pass credit is preferable
+      // to leaving a red gap in a junction. Still require real movement
+      // projected along the cell and keep this tightly distance-limited.
+      if(junction&&d<=8){
+        const prior=nearby.get(e.c.id);
+        if(!prior||score<prior.score)nearby.set(e.c.id,hit);
+      }
     }
-    // Parallel, near-equally plausible routes: don't guess on ambiguous fixes.
-    if(best&&second&&best.route!==second.route&&Math.abs(best.score-second.score)<1.8){
-      const edgeDot=Math.abs(best.e.ux*second.e.ux+best.e.uy*second.e.uy);
-      if(edgeDot>.9&&best.d>4&&second.d>4&&best.route!==lastRoute)return null;
-    }
-    return best;
+    return {best,nearby:[...nearby.values()]};
   }
-  function record(hit,half){
+  function record(hit,half,firstPassOnly=false){
     const {e,t,dot,route}=hit,c=e.c;
-    if(passes(c)>=3)return false;
+    if(passes(c)>=3||(firstPassOnly&&passes(c)>0))return false;
     let visit=visits.get(c.id);
     if(!visit||odometer-visit.last>Math.max(28,c.len*1.7)){
       visit={last:odometer,lastDir:0,runs:{'1':[],'-1':[]}};visits.set(c.id,visit);
@@ -166,7 +199,10 @@ function createEngine(routes, onChange, counts = {}) {
     const reach=half*Math.abs(dot);
     const a=e.offset+Math.max(0,t-reach),b=e.offset+Math.min(e.len,t+reach);
     const covered=merge(visit.runs[dir],a,b);
-    if(covered>=c.len*.66){
+    // Forgive clipped corners only for the initial pass. Extra passes
+    // still require the original 66% measured coverage.
+    const required=passes(c)===0&&c.junction ? .40 : .66;
+    if(covered>=c.len*required){
       counts[c.id]=Math.min(3,passes(c)+1);visit.lastDir=dir;visit.runs[-dir]=[];visit.runs[dir]=[];
       onChange(c);return true;
     }
@@ -187,8 +223,14 @@ function createEngine(routes, onChange, counts = {}) {
     let matched=0,credited=0;let name='';
     for(let i=0;i<steps;i++){
       odometer+=ds;
-      const hit=pick(lerp(start,p,(i+.5)/steps),ux,uy,tol);
-      if(hit){matched++;name=hit.e.c.name;lastRoute=hit.route;if(record(hit,ds/2))credited++}
+      const {best:hit,nearby}=pick(lerp(start,p,(i+.5)/steps),ux,uy,tol);
+      if(hit){
+        matched++;name=hit.e.c.name;lastRoute=hit.route;
+        if(record(hit,ds/2))credited++;
+        for(const extra of nearby){
+          if(extra.e.c!==hit.e.c&&record(extra,ds/2,true))credited++;
+        }
+      }
     }
     if(!matched)lastRoute=null;
     previous=cur;
@@ -202,17 +244,44 @@ let noticeTimer=null;
 function notice(message, persistent=false){$('notice').textContent=message;$('notice').hidden=false;clearTimeout(noticeTimer);if(!persistent)noticeTimer=setTimeout(()=>{$('notice').hidden=true},5500)}
 function clearNotice(){$('notice').hidden=true;clearTimeout(noticeTimer)}
 if(!window.L){notice('Unable to load the map.',true);throw new Error('Leaflet unavailable')}
-const dateFormatter=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Edmonton',year:'numeric',month:'2-digit',day:'2-digit'}),today=()=>dateFormatter.format(new Date());
+// The route day is Alberta's local calendar day starting at 06:00,
+// not six elapsed hours ago (which would be incorrect at DST changes).
+const shiftFormatter=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Edmonton',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const legacyDateFormatter=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Edmonton',year:'numeric',month:'2-digit',day:'2-digit'});
+const RESET_RULE='alberta-0600-v1';
+function shiftDate(now=new Date()){
+ const p=Object.fromEntries(shiftFormatter.formatToParts(now).map(({type,value})=>[type,value]));
+ const d=new Date(Date.UTC(Number(p.year),Number(p.month)-1,Number(p.day)-(Number(p.hour)<6?1:0)));
+ return d.toISOString().slice(0,10);
+}
+const today=()=>shiftDate();
 const map=L.map('map',{preferCanvas:true,zoomControl:false});L.control.zoom({position:'topright'}).addTo(map);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; OpenStreetMap contributors'}).addTo(map);
 map.createPane('priority2');map.getPane('priority2').style.zIndex=410;
 map.createPane('priority1');map.getPane('priority1').style.zIndex=420;
 map.createPane('gps');map.getPane('gps').style.zIndex=430;
 const renderers={1:L.canvas({pane:'priority1',padding:.15}),2:L.canvas({pane:'priority2',padding:.15}),gps:L.canvas({pane:'gps',padding:.15})};
-let date=today(),counts={},storageOK=true,config=ROUTE,engine=null,routeGroup=L.featureGroup().addTo(map),groups=new Map(),routeMeta=new Map(),cellGroups=new Map(),dirty=new Set(),totals={1:0,2:0},bounds=null;
+let date=today(),counts={},storageOK=true,config=ROUTE,engine=null,groups=new Map(),routeMeta=new Map(),cellGroups=new Map(),dirty=new Set(),totals={1:0,2:0},bounds=null;
+const priorityGroups={1:L.featureGroup().addTo(map),2:L.featureGroup().addTo(map)};
+let priorityMode='all',zoomInProgress=false;
 let active=false,watch=null,follow=false,fixTime=0,seenAt=0,lastRestart=0,marker=null,circle=null,lastLL=null,wake=null,wakePending=false,generation=0;
-function readCounts(){counts={};storageOK=true;date=today();try{let raw=JSON.parse(localStorage.getItem(config.key)||'null');if(raw&&raw.date===date&&raw.counts&&typeof raw.counts==='object')counts=raw.counts}catch(e){storageOK=false}}
-function save(){if(!config)return;try{localStorage.setItem(config.key,JSON.stringify({date,counts}));storageOK=true}catch(e){if(storageOK)notice('Progress cannot be saved on this device.');storageOK=false}}
+function readCounts(){
+ counts={};storageOK=true;date=today();
+ try{
+  const raw=JSON.parse(localStorage.getItem(config.key)||'null');
+  if(!raw||!raw.counts||typeof raw.counts!=='object'||Array.isArray(raw.counts))return;
+  const legacy=!raw.resetRule;
+  // Preserve valid legacy midnight-based progress on first upgrade, including
+  // data from before midnight when the new shift is still in progress.
+  const legacyCurrent=legacy&&(raw.date===legacyDateFormatter.format(new Date())||
+   raw.date===legacyDateFormatter.format(new Date(date+'T19:00:00Z')));
+  if(raw.date===date||legacyCurrent){
+   counts=raw.counts;
+   if(legacy)save();
+  }
+ }catch(e){storageOK=false}
+}
+function save(){if(!config)return;try{localStorage.setItem(config.key,JSON.stringify({date,counts,resetRule:RESET_RULE}));storageOK=true}catch(e){if(storageOK)notice('Progress cannot be saved on this device.');storageOK=false}}
 function colorFor(priority,n){return COLORS[n]}
 function flush(force=false){
  if(force)for(const route of config.routes)dirty.add(route.id);
@@ -243,6 +312,9 @@ function stats(){
   const pct=n=>totals[p]?100*n/totals[p]:0;
   const amounts=covered[p],first=pct(amounts[1]+amounts[2]+amounts[3]),v=Math.floor(first+1e-9);
   $('pct'+p).textContent=v+'%';
+  const pctDisplay=p===1?$('pct1'):$('p2Compact');
+  pctDisplay.classList.toggle('zero',v===0);
+  if(p===2){$('p2SoloPct').textContent=v+'%';$('p2SoloPct').classList.toggle('zero',v===0)}
   $('fill'+p+'three').style.width=pct(amounts[3])+'%';
   $('fill'+p+'two').style.width=pct(amounts[2])+'%';
   $('fill'+p+'one').style.width=pct(amounts[1])+'%';
@@ -251,20 +323,56 @@ function stats(){
  }
 }
 function roll(){if(!engine)return;const now=today();if(now!==date){date=now;engine.clear();flush(true);stats();save()}}
-function fit(){setFollow(false);if(bounds)map.fitBounds(bounds.pad(.06),{padding:[14,14],animate:false})}
-function setFollow(v){follow=v;$('follow').setAttribute('aria-pressed',String(v));$('follow').textContent='Follow: '+(v?'on':'off');if(v&&lastLL)map.setView(lastLL,Math.max(map.getZoom(),17),{animate:false})}
+function fit(){
+ setFollow(false);
+ const visibleBounds=priorityMode==='all'?bounds:priorityGroups[Number(priorityMode)].getBounds();
+ if(visibleBounds&&visibleBounds.isValid())map.fitBounds(visibleBounds.pad(.06),{padding:[14,14],animate:false});
+}
+function priorityVisible(p){return priorityMode==='all'||priorityMode===String(p)}
+function setPriorityMode(mode){
+ if(!['all','1','2'].includes(mode))return;
+ priorityMode=mode;
+ for(const p of [1,2]){
+  const visible=priorityVisible(p);
+  if(visible&&!map.hasLayer(priorityGroups[p]))priorityGroups[p].addTo(map);
+  if(!visible&&map.hasLayer(priorityGroups[p]))map.removeLayer(priorityGroups[p]);
+  $('p'+p).hidden=!visible;
+ }
+ $('p2Compact').hidden=mode==='1';
+ $('p2').classList.toggle('solo',mode==='2');
+ for(const [value,button] of Object.entries(filterButtons))button.setAttribute('aria-pressed',String(value===mode));
+ // Header height changes with visibility: update Leaflet's viewport without
+ // changing zoom or disabling GPS follow.
+ requestAnimationFrame(()=>{map.invalidateSize({pan:false,animate:false});if(follow&&lastLL&&!zoomInProgress)map.panTo(lastLL,{animate:false})});
+}
+const filterButtons={};
+const priorityControl=L.control({position:'topleft'});
+priorityControl.onAdd=()=>{
+ const container=L.DomUtil.create('div','priority-filter');
+ container.setAttribute('role','group');container.setAttribute('aria-label','Visible priorities');
+ for(const [value,label] of [['all','All'],['1','P1 only'],['2','P2 only']]){
+  const button=L.DomUtil.create('button','',container);button.type='button';button.textContent=label;
+  button.setAttribute('aria-pressed',String(value==='all'));
+  button.addEventListener('click',()=>setPriorityMode(value));
+  filterButtons[value]=button;
+ }
+ L.DomEvent.disableClickPropagation(container);L.DomEvent.disableScrollPropagation(container);
+ return container;
+};
+priorityControl.addTo(map);
+function setFollow(v){follow=v;$('follow').setAttribute('aria-pressed',String(v));$('follow').textContent='Follow: '+(v?'on':'off');if(v&&lastLL&&!zoomInProgress)map.panTo(lastLL,{animate:false})}
 function initializeRoute(){
  readCounts();
- for(const r of config.routes){routeMeta.set(r.id,r);groups.set(r.id,L.featureGroup().addTo(routeGroup));cellGroups.set(r.id,[])}
+ for(const r of config.routes){routeMeta.set(r.id,r);groups.set(r.id,L.featureGroup().addTo(priorityGroups[r.priority||1]));cellGroups.set(r.id,[])}
  engine=createEngine(config.routes,c=>{dirty.add(c.id.split(':')[0])},counts);
  for(const c of engine.cells){const id=c.id.split(':')[0],p=routeMeta.get(id).priority||1;cellGroups.get(id).push(c);totals[p]+=c.len}
  bounds=L.latLngBounds(config.routes.flatMap(r=>r.coords));
  flush(true);stats();fit();
  if(!storageOK)notice('Saved progress unavailable on this device.');
 }
-map.on('dragstart',()=>setFollow(false));$('fit').onclick=fit;$('follow').onclick=()=>setFollow(!follow);
+map.on('dragstart',()=>setFollow(false));map.on('zoomstart',()=>{zoomInProgress=true});map.on('zoomend',()=>{zoomInProgress=false});$('fit').onclick=fit;$('follow').onclick=()=>setFollow(!follow);
 function pill(s,style=''){$('pill').textContent=s;$('pill').className=style}
-function renderGPS(lat,lon,accuracy){lastLL=[lat,lon];if(!marker){circle=L.circle(lastLL,{renderer:renderers.gps,radius:Math.min(accuracy,150),color:'#176bff',weight:1,opacity:.65,fillOpacity:.1,interactive:false}).addTo(map);marker=L.circleMarker(lastLL,{renderer:renderers.gps,radius:8,color:'#fff',weight:3,fillColor:'#1460dc',fillOpacity:1,interactive:false}).addTo(map)}else{marker.setLatLng(lastLL);circle.setLatLng(lastLL).setRadius(Math.min(accuracy,150))}marker.bringToFront();if(follow){if(map.getZoom()<16)map.setView(lastLL,17,{animate:false});else map.panTo(lastLL,{animate:false})}}
+function renderGPS(lat,lon,accuracy){lastLL=[lat,lon];if(!marker){circle=L.circle(lastLL,{renderer:renderers.gps,radius:Math.min(accuracy,150),color:'#176bff',weight:1,opacity:.65,fillOpacity:.1,interactive:false}).addTo(map);marker=L.circleMarker(lastLL,{renderer:renderers.gps,radius:8,color:'#fff',weight:3,fillColor:'#1460dc',fillOpacity:1,interactive:false}).addTo(map)}else{marker.setLatLng(lastLL);circle.setLatLng(lastLL).setRadius(Math.min(accuracy,150))}marker.bringToFront();if(follow&&!zoomInProgress)map.panTo(lastLL,{animate:false})}
 async function acquireWake(){if(!active||document.visibilityState!=='visible'||wake||wakePending||!navigator.wakeLock)return;wakePending=true;try{const token=await navigator.wakeLock.request('screen');if(!active||document.visibilityState!=='visible'){await token.release();return}wake=token;token.addEventListener('release',()=>{if(wake===token)wake=null})}catch(e){}finally{wakePending=false}}
 function releaseWake(){if(wake){const old=wake;wake=null;old.release().catch(()=>{})}}
 function onFix(pos){if(!active||document.visibilityState!=='visible')return;roll();const c=pos.coords,t=Number(pos.timestamp);if(!Number.isFinite(t)||t<=fixTime||Date.now()-t>20000)return;fixTime=t;seenAt=Date.now();renderGPS(c.latitude,c.longitude,c.accuracy);engine.ingest({lat:c.latitude,lon:c.longitude,accuracy:c.accuracy,time:t,speed:c.speed});pill(c.accuracy<=28?'GPS ACTIVE':'WEAK GPS',c.accuracy<=28?'active':'warn');if(dirty.size){flush();stats();save()}}
@@ -274,11 +382,11 @@ function beginWatch(){clearWatch();const g=generation;lastRestart=Date.now();try
 function start(){if(!window.isSecureContext||!navigator.geolocation){notice('GPS requires HTTPS and location permission.',true);return}clearNotice();roll();active=true;engine.breakTrack();fixTime=0;seenAt=0;setFollow(true);$('track').textContent='Pause GPS';$('track').className='stop';pill('GPS…','warn');beginWatch();acquireWake()}
 function stop(normal=true){active=false;clearWatch();engine.breakTrack();releaseWake();$('track').textContent='Start GPS';$('track').className='primary';setFollow(false);if(normal)pill('PAUSED');save()}
 $('track').onclick=()=>active?stop():start();
-$('reset').onclick=()=>{if(active){notice('Pause GPS before resetting.');return}if(confirm('Reset today’s '+config.name+' route progress?')){engine.clear();date=today();flush(true);stats();save()}};
+$('reset').onclick=()=>{if(active){notice('Pause GPS before resetting.');return}if(confirm('Reset this shift’s '+config.name+' route progress?')){engine.clear();date=today();flush(true);stats();save()}};
 document.addEventListener('visibilitychange',()=>{roll();engine.breakTrack();if(document.visibilityState==='visible'&&active){seenAt=0;fixTime=0;beginWatch();acquireWake();pill('GPS…','warn')}else if(active){clearWatch();releaseWake()}});
 setInterval(()=>{roll();if(active&&document.visibilityState==='visible'){if(seenAt&&Date.now()-seenAt>15000)pill('GPS STALE','warn');if(Date.now()-Math.max(seenAt,lastRestart)>26000){engine.breakTrack();beginWatch();pill('GPS…','warn')}if(!wake)acquireWake()}},5000);
 window.addEventListener('pagehide',()=>{if(active){clearWatch();releaseWake();engine.breakTrack()}roll();save()});
-window.addEventListener('pageshow',e=>{if(e.persisted&&active){fixTime=0;seenAt=0;beginWatch();acquireWake()}});
+window.addEventListener('pageshow',e=>{roll();if(e.persisted&&active){fixTime=0;seenAt=0;beginWatch();acquireWake()}});
 initializeRoute();
 if(document.visibilityState==='visible')start();else{const initialStart=()=>{if(document.visibilityState==='visible'){document.removeEventListener('visibilitychange',initialStart);if(!active)start()}};document.addEventListener('visibilitychange',initialStart)}
 
